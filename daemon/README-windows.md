@@ -130,6 +130,42 @@ Press **Ctrl+C** in the terminal. The daemon logs `Daemon stopping` and exits cl
 
 ---
 
+## Token auto-refresh
+
+The daemon automatically refreshes your Claude OAuth access token before it expires —
+you should not need to re-run `claude login` under normal circumstances.
+
+**How it works:**
+
+- On every poll, if the stored token is within 5 minutes of expiry the daemon proactively
+  calls the OAuth token endpoint and writes the new `accessToken` (and `expiresAt`, and a
+  new `refreshToken` if the server rotates it) back into the same credentials file that
+  `claude login` created.
+- If a poll returns HTTP 401 or 403, the daemon attempts one refresh and retries the API
+  call before showing any error.
+- Refresh failures (network errors, expired refresh token, unexpected response shape) fall
+  back gracefully: the daemon logs the error and shows the tray error state without
+  crashing.
+
+The `refreshToken` in your credentials file is long-lived (typically months). As long as
+you log in at least once, the daemon keeps itself alive indefinitely.
+
+### Configuring for a different OAuth app
+
+If you have forked Claude Code and use a different OAuth client, set these environment
+variables before launching the daemon (or add them to the autostart registry command):
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `CLAUDE_OAUTH_TOKEN_URL` | `https://platform.claude.com/v1/oauth/token` | Token endpoint URL |
+| `CLAUDE_OAUTH_CLIENT_ID` | *(Claude Code's public client ID)* | OAuth client identifier |
+
+The defaults are derived from the official Claude Code binary and work out of the box for
+standard `claude login` credentials. Neither value is a secret — OAuth client IDs are
+public by design.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
@@ -137,7 +173,8 @@ Press **Ctrl+C** in the terminal. The daemon logs `Daemon stopping` and exits cl
 | `Warning: running under Linux/WSL` | Running in WSL, not native Windows | Run from a native PowerShell or Command Prompt on Windows |
 | `Scanning for 'Clawdmeter'… Device not found` | Clawdmeter is off, out of range, or showing a non-Bluetooth screen | Power on the device and ensure it is on the Bluetooth waiting screen |
 | `No token; skipping poll` | No credentials file found at any candidate path | Confirm `claude login` ran on this machine; check `%USERPROFILE%\.claude\.credentials.json` exists |
-| `API HTTP 401` | Token expired | Re-run `claude login` in a terminal to refresh the token, then restart the daemon |
+| `Token refresh failed: HTTP 4xx` | Refresh token is expired or revoked | Re-run `claude login` once to obtain a new refresh token; the daemon will keep it alive from there |
+| `API HTTP 401` (after auto-refresh attempt) | Refresh token itself has expired | Re-run `claude login` in a terminal, then the daemon picks up the new credentials on the next poll |
 | `Connection failed` | WinRT BLE initialisation issue | Ensure Windows Bluetooth is on; try toggling Bluetooth off/on in Windows Settings |
 
 ---

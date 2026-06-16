@@ -60,6 +60,19 @@ API_BODY = {
     "messages": [{"role": "user", "content": "hi"}],
 }
 
+# OAuth token refresh — endpoint and client_id are read from env vars so forks of
+# Claude Code (or custom OAuth apps) can override them without touching this file.
+# Defaults match the values embedded in the official Claude Code binary.
+OAUTH_TOKEN_URL = os.environ.get(
+    "CLAUDE_OAUTH_TOKEN_URL",
+    "https://platform.claude.com/v1/oauth/token",
+)
+OAUTH_CLIENT_ID = os.environ.get(
+    "CLAUDE_OAUTH_CLIENT_ID",
+    "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
+)
+TOKEN_REFRESH_BUFFER_SECS = 5 * 60  # refresh when within 5 min of expiry
+
 
 def _build_file_logger() -> logging.Logger | None:
     """Create a rotating file logger for field diagnostics, or None.
@@ -304,6 +317,86 @@ def read_token() -> str | None:
     return None
 
 
+def _read_credentials_file() -> "tuple[Path, dict] | tuple[None, None]":
+    """Return (path, parsed_json) for the first readable credentials file."""
+    for path in _windows_credential_candidates():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return path, data
+        except (OSError, json.JSONDecodeError):
+            continue
+    return None, None
+
+
+def _is_token_near_expiry() -> bool:
+    """Return True if the access token expires within TOKEN_REFRESH_BUFFER_SECS."""
+    _, data = _read_credentials_file()
+    if data is None:
+        return False
+    expires_ms = data.get("claudeAiOauth", {}).get("expiresAt")
+    if not isinstance(expires_ms, (int, float)):
+        return False
+    return (expires_ms / 1000) - time.time() < TOKEN_REFRESH_BUFFER_SECS
+
+
+async def _try_refresh_token() -> str | None:
+    """Use the stored refreshToken to obtain a new accessToken.
+
+    Posts to the Anthropic OAuth token endpoint and updates the credentials
+    file in place. Returns the new access token on success, None on any
+    failure (network error, invalid refresh token, unexpected response shape).
+    """
+    creds_path, data = _read_credentials_file()
+    if data is None:
+        return None
+    oauth = data.get("claudeAiOauth", {})
+    refresh_tok = oauth.get("refreshToken")
+    if not isinstance(refresh_tok, str) or not refresh_tok.strip():
+        log("Token refresh: no refreshToken in credentials")
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as http:
+            resp = await http.post(
+                OAUTH_TOKEN_URL,
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh_tok,
+                    "client_id": OAUTH_CLIENT_ID,
+                },
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+    except httpx.RequestError as e:
+        log(f"Token refresh network error: {e}")
+        return None
+    if resp.status_code != 200:
+        log(f"Token refresh failed: HTTP {resp.status_code}: {resp.text[:200]}")
+        return None
+    try:
+        result = resp.json()
+    except Exception:
+        log("Token refresh: non-JSON response")
+        return None
+    new_access = result.get("access_token")
+    if not isinstance(new_access, str) or not new_access.strip():
+        log("Token refresh: missing access_token in response")
+        return None
+    oauth["accessToken"] = new_access
+    expires_in = result.get("expires_in")
+    if isinstance(expires_in, (int, float)):
+        oauth["expiresAt"] = int((time.time() + expires_in) * 1000)
+    new_refresh = result.get("refresh_token")
+    if isinstance(new_refresh, str) and new_refresh.strip():
+        oauth["refreshToken"] = new_refresh
+    data["claudeAiOauth"] = oauth
+    try:
+        creds_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        log("Token refreshed and credentials updated")
+    except OSError as e:
+        log(f"Token refresh: credentials write failed: {e}")
+    return new_access
+
+
 def _read_expiry() -> str:
     """Return human-readable expiry from the first-hit credentials file.
 
@@ -416,13 +509,28 @@ async def connect_and_run(device, stop_event: asyncio.Event, tray_state=None) ->
                     if tray_state:
                         tray_state.set_error("token expired — run claude login")
                 else:
+                    if _is_token_near_expiry():
+                        log("Token near expiry; attempting proactive refresh")
+                        refreshed = await _try_refresh_token()
+                        if refreshed:
+                            token = refreshed
                     try:
                         payload = await poll_api(token)
                     except AuthError:
-                        # Real 401/403 — token genuinely needs a refresh.
-                        if tray_state:
-                            tray_state.set_error("token expired — run claude login")
-                        payload = None
+                        # Real 401/403 — try refresh once before giving up.
+                        log("Auth error; attempting reactive token refresh")
+                        refreshed = await _try_refresh_token()
+                        if refreshed:
+                            try:
+                                payload = await poll_api(refreshed)
+                            except AuthError:
+                                if tray_state:
+                                    tray_state.set_error("token expired — run claude login")
+                                payload = None
+                        else:
+                            if tray_state:
+                                tray_state.set_error("token expired — run claude login")
+                            payload = None
                     if payload is not None:
                         if await session.write_payload(payload):
                             last_poll = time.time()
