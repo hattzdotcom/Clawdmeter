@@ -366,6 +366,16 @@ See `tools/README.md` for details.
 - [DuvenProjects/EV-Charger](https://github.com/DuvenProjects/EV-Charger) — another T4-S3 LVGL project used for display-init reference.
 - macOS port by [Chris Davidson (@lorddavidson)](https://github.com/lorddavidson).
 
+## Get the hardware
+
+> **Affiliate disclosure:** The link below is an Amazon affiliate link. If you buy through it, I earn a small commission at no extra cost to you.
+
+If you want to build this yourself, you need the same board this project was designed and tested on:
+
+**[LILYGO T4-S3 ESP32-S3 2.41-inch AMOLED](https://amzn.to/44boJb8)**
+
+This is the exact model — 2.41" RM690B0 AMOLED, ESP32-S3, CHSC5816 touch — that the firmware targets. The other supported boards (Waveshare variants) are inherited from upstream; the T4-S3 is what this fork is built for.
+
 ## Licensing gray area warning
 
 The software in this repository uses and adheres to the Anthropic brand guidelines and uses the same proprietary fonts that Anthropic has a license for but this software uses without permission as well as using assets from Anthropic such as the copyrighted Clawd mascot so even though the code in this repo is non-proprietary I will not license it myself under a copyleft license since this repo includes proprietary fonts and copyrighted assets. Please be aware of this if you fork or copy the code from this repo. **You have been warned!**
